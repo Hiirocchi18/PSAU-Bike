@@ -1,5 +1,7 @@
 import * as THREE from "three";
 import earcut from "earcut";
+import { RGBELoader } from "three/addons/loaders/RGBELoader.js";
+import { TextureLibrary } from "./textures.js";
 
 /**
  * PSAU Magalang 3D Campus World & Bicycle Rig Builder
@@ -91,6 +93,7 @@ export class PsauCampusWorld {
     this.lampBulbsMat = null;
     this.skyColors = {};
     this.npcs = [];
+    this.tex = new TextureLibrary();
 
     this._buildSkyAndLighting();
     this._buildTerrainAndMountArayat();
@@ -325,6 +328,13 @@ export class PsauCampusWorld {
     this.skyDome = new THREE.Mesh(skyGeo, skyMat);
     this.scene.add(this.skyDome);
 
+    // Photoscanned sky HDR (Poly Haven, CC0) drives image-based lighting & reflections.
+    new RGBELoader().load("/textures/sky_kiara_3_morning_1k.hdr", (hdr) => {
+      hdr.mapping = THREE.EquirectangularReflectionMapping;
+      this.scene.environment = hdr;
+      this.scene.environmentIntensity = 0.8;
+    });
+
     this.scene.fog = new THREE.FogExp2(0xcbdcce, 0.00028);
     this.lampBulbsMat = new THREE.MeshBasicMaterial({ color: 0xffdca0 });
     this.setTimeOfDay(7.5);
@@ -382,6 +392,7 @@ export class PsauCampusWorld {
     this.sunLight.intensity = sunInt;
     this.sunLight.color.copy(glowCol).lerp(new THREE.Color(0xffffff), 0.55);
     this.ambientLight.intensity = ambInt;
+    if (this.scene.environment) this.scene.environmentIntensity = 0.42 + Math.min(1, sunInt / 2.25) * 0.55;
     this.scene.fog.color.copy(fogCol);
 
     const nightOn = hour < 6.0 || hour > 17.8;
@@ -417,10 +428,11 @@ export class PsauCampusWorld {
 
     const pos = geo.attributes.position;
     const colors = new Float32Array(pos.count * 3);
-    const cMeadow = new THREE.Color(0x567d46);
-    const cLawn = new THREE.Color(0x638d4e);
-    const cForest = new THREE.Color(0x2d5431);
-    const cPeak = new THREE.Color(0x23462c);
+    // Vertex tints are multiplied by the grass texture, so keep them bright.
+    const cMeadow = new THREE.Color(0xdfe9c8);
+    const cLawn = new THREE.Color(0xe8f0cc);
+    const cForest = new THREE.Color(0x9bb894);
+    const cPeak = new THREE.Color(0x8fa88a);
 
     for (let i = 0; i < pos.count; i++) {
       const vx = pos.getX(i);
@@ -444,19 +456,62 @@ export class PsauCampusWorld {
     }
 
     geo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+    // World-space UVs for the grass / dirt terrain material.
+    const tUv = new Float32Array(pos.count * 2);
+    for (let i = 0; i < pos.count; i++) {
+      tUv[i * 2] = pos.getX(i) / 8;
+      tUv[i * 2 + 1] = pos.getZ(i) / 8;
+    }
+    geo.setAttribute("uv", new THREE.BufferAttribute(tUv, 2));
     geo.computeVertexNormals();
 
-    const terrainMat = new THREE.MeshStandardMaterial({
+    const terrainTex = this.tex.material("ground_grass", {
       vertexColors: true,
-      roughness: 0.94,
-      metalness: 0.0,
+      roughness: 1.0,
+      normalScale: 1.15,
+      color: 0xffffff,
     });
-    const terrainMesh = new THREE.Mesh(geo, terrainMat);
+    // Second detail layer: dirt shows on steep parts of the Arayat cone & campus paths.
+    const dirtSet = this.tex.get("ground_dirt");
+    terrainTex.userData.dirt = dirtSet;
+    const terrainMesh = new THREE.Mesh(geo, terrainTex);
     terrainMesh.receiveShadow = true;
     this.scene.add(terrainMesh);
+
+    // Real aerial ground: Google satellite tiles (z18) baked & aligned to psauCampusData world XY.
+    const A = 1150;
+    const aGeo = new THREE.PlaneGeometry(A * 2, A * 2, 120, 120);
+    aGeo.rotateX(-Math.PI / 2);
+    const aPos = aGeo.attributes.position;
+    for (let i = 0; i < aPos.count; i++) {
+      aPos.setY(i, campusElevationAt(aPos.getX(i), aPos.getZ(i)) + 0.075);
+    }
+    aGeo.computeVertexNormals();
+    const aerialTex = new THREE.TextureLoader().load("/textures/ground_campus_aerial.webp");
+    aerialTex.colorSpace = THREE.SRGBColorSpace;
+    aerialTex.anisotropy = 8;
+    aerialTex.wrapS = THREE.ClampToEdgeWrapping;
+    aerialTex.wrapT = THREE.ClampToEdgeWrapping;
+    aerialTex.minFilter = THREE.LinearMipmapLinearFilter;
+    aerialTex.generateMipmaps = true;
+    const aerialMat = new THREE.MeshStandardMaterial({
+      map: aerialTex,
+      transparent: true,
+      alphaTest: 0.02,
+      roughness: 0.96,
+      metalness: 0.0,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+    const aerialMesh = new THREE.Mesh(aGeo, aerialMat);
+    aerialMesh.receiveShadow = true;
+    aerialMesh.renderOrder = 1;
+    this.scene.add(aerialMesh);
   }
 
-  _extrudeFlatPolygon(pts, yOffset, material, receiveShadow = true) {
+  _extrudeFlatPolygon(pts, yOffset, material, receiveShadow = true, uvTile = 6) {
     if (pts.length < 3) return null;
     const flat = [];
     for (const [x, z] of pts) flat.push(x, z);
@@ -470,8 +525,14 @@ export class PsauCampusWorld {
       positions[i * 3 + 1] = this.elevationAt(x, z) + yOffset;
       positions[i * 3 + 2] = z;
     }
+    const uvs = new Float32Array(pts.length * 2);
+    for (let i = 0; i < pts.length; i++) {
+      uvs[i * 2] = pts[i][0] / uvTile;
+      uvs[i * 2 + 1] = pts[i][1] / uvTile;
+    }
     const geo = new THREE.BufferGeometry();
     geo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+    geo.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
     geo.setIndex(indices);
     geo.computeVertexNormals();
     const mesh = new THREE.Mesh(geo, material);
@@ -480,32 +541,14 @@ export class PsauCampusWorld {
   }
 
   _buildAreasAndPonds() {
+    const tex = this.tex;
     const mats = {
-      water: new THREE.MeshStandardMaterial({
-        color: 0x2b6e63,
-        roughness: 0.16,
-        metalness: 0.35,
-      }),
-      running_track: new THREE.MeshStandardMaterial({
-        color: 0xb94e36,
-        roughness: 0.75,
-      }),
-      court: new THREE.MeshStandardMaterial({
-        color: 0x3b7254,
-        roughness: 0.7,
-      }),
-      orchard: new THREE.MeshStandardMaterial({
-        color: 0x4e7439,
-        roughness: 0.92,
-      }),
-      farmland: new THREE.MeshStandardMaterial({
-        color: 0x6b7c43,
-        roughness: 0.92,
-      }),
-      parking: new THREE.MeshStandardMaterial({
-        color: 0x8f948e,
-        roughness: 0.85,
-      }),
+      water: tex.material("water", { roughness: 0.12, metalness: 0.08, normalScale: 1.4 }),
+      running_track: tex.material("track_rubber", { roughness: 0.95, normalScale: 1.1 }),
+      court: tex.material("court_paving", { roughness: 0.92, normalScale: 1.0 }),
+      orchard: tex.material("ground_lawn", { roughness: 1.0, normalScale: 1.0 }),
+      farmland: tex.material("ground_dirt", { roughness: 1.0, normalScale: 1.1 }),
+      parking: tex.material("plaza_floor", { roughness: 0.95, normalScale: 1.0 }),
     };
 
     const group = new THREE.Group();
@@ -518,8 +561,9 @@ export class PsauCampusWorld {
       if (ring.length < 3) continue;
 
       const mat = mats[a.kind] || mats.farmland;
-      const yOff = a.kind === "running_track" ? 0.08 : a.kind === "court" ? 0.09 : a.kind === "water" ? 0.05 : 0.03;
-      const mesh = this._extrudeFlatPolygon(ring, yOff, mat);
+      const yOff = a.kind === "running_track" ? 0.14 : a.kind === "court" ? 0.15 : a.kind === "water" ? 0.11 : 0.10;
+      const uvTile = a.kind === "water" ? 14 : a.kind === "running_track" || a.kind === "court" ? 5 : 6;
+      const mesh = this._extrudeFlatPolygon(ring, yOff, mat, true, uvTile);
       if (mesh) group.add(mesh);
 
       const xs = ring.map((p) => p[0]);
@@ -560,9 +604,9 @@ export class PsauCampusWorld {
       ovalPts.push([ovalCenter.x + lx * c - lz * s, ovalCenter.z + lx * s + lz * c]);
       innerPts.push([ovalCenter.x + lx * 0.81 * c - lz * 0.78 * s, ovalCenter.z + lx * 0.81 * s + lz * 0.78 * c]);
     }
-    const ovalMesh = this._extrudeFlatPolygon(ovalPts, 0.07, mats.running_track);
-    const pitchMat = new THREE.MeshStandardMaterial({ color: 0x4b8744, roughness: 0.88 });
-    const pitchMesh = this._extrudeFlatPolygon(innerPts, 0.09, pitchMat);
+    const ovalMesh = this._extrudeFlatPolygon(ovalPts, 0.14, mats.running_track, true, 5);
+    const pitchMat = tex.material("ground_lawn", { roughness: 1.0, normalScale: 0.9, color: 0xdff0c8 });
+    const pitchMesh = this._extrudeFlatPolygon(innerPts, 0.15, pitchMat, true, 5);
     if (ovalMesh) group.add(ovalMesh);
     if (pitchMesh) group.add(pitchMesh);
 
@@ -582,8 +626,8 @@ export class PsauCampusWorld {
     const gy = this.elevationAt(392, 86);
     gsGroup.position.set(392, gy, 86);
     gsGroup.rotation.y = -ovalCenter.yaw;
-    const tierMat = new THREE.MeshStandardMaterial({ color: 0xe6dfd0, roughness: 0.8 });
-    const canopyMat = new THREE.MeshStandardMaterial({ color: 0x185836, roughness: 0.55 });
+    const tierMat = this.tex.material("wall_concrete", { roughness: 0.95, normalScale: 0.9, color: 0xe6dfd0 });
+    const canopyMat = this.tex.material("roof_metal", { roughness: 0.6, metalness: 0.3, normalScale: 0.8, color: 0x2a7a52 });
     for (let t = 0; t < 5; t++) {
       const step = new THREE.Mesh(new THREE.BoxGeometry(54, 0.9, 2.2), tierMat);
       step.position.set(0, 0.45 + t * 0.85, -t * 1.9);
@@ -608,21 +652,22 @@ export class PsauCampusWorld {
   }
 
   _buildRoadNetwork() {
+    const tex = this.tex;
     const roadMats = {
-      concrete: new THREE.MeshStandardMaterial({ color: 0xa6a9a2, roughness: 0.82 }),
-      asphalt: new THREE.MeshStandardMaterial({ color: 0x4c5250, roughness: 0.78 }),
-      gravel: new THREE.MeshStandardMaterial({ color: 0x9b896e, roughness: 0.94 }),
-      dirt: new THREE.MeshStandardMaterial({ color: 0x8b7355, roughness: 0.95 }),
-      bikeLane: new THREE.MeshStandardMaterial({ color: 0x25744a, roughness: 0.72 }),
+      concrete: tex.material("road_concrete", { roughness: 0.95, normalScale: 1.1 }),
+      asphalt: tex.material("road_asphalt", { roughness: 0.9, normalScale: 1.0 }),
+      gravel: tex.material("road_gravel", { roughness: 1.0, normalScale: 1.2 }),
+      dirt: tex.material("ground_dirt", { roughness: 1.0, normalScale: 1.1 }),
+      bikeLane: tex.material("plaza_paint", { roughness: 0.9, normalScale: 0.8, color: 0x2c8a55 }),
     };
 
     // Merge ribbon geometry per surface material for fast draw calls
     const buckets = {
-      concrete: { pos: [], idx: [] },
-      asphalt: { pos: [], idx: [] },
-      gravel: { pos: [], idx: [] },
-      dirt: { pos: [], idx: [] },
-      bikeLane: { pos: [], idx: [] },
+      concrete: { pos: [], idx: [], uv: [] },
+      asphalt: { pos: [], idx: [], uv: [] },
+      gravel: { pos: [], idx: [], uv: [] },
+      dirt: { pos: [], idx: [], uv: [] },
+      bikeLane: { pos: [], idx: [], uv: [] },
     };
 
     const addRibbon = (pts, width, yLift, bucket) => {
@@ -641,7 +686,11 @@ export class PsauCampusWorld {
 
       const baseVert = bucket.pos.length / 3;
       const half = width * 0.5;
+      let along = 0;
       for (let i = 0; i < dense.length; i++) {
+        if (i > 0) {
+          along += Math.hypot(dense[i][0] - dense[i - 1][0], dense[i][1] - dense[i - 1][1]);
+        }
         const [x, z] = dense[i];
         const [px, pz] = dense[Math.max(0, i - 1)];
         const [nx, nz] = dense[Math.min(dense.length - 1, i + 1)];
@@ -660,6 +709,8 @@ export class PsauCampusWorld {
 
         bucket.pos.push(lx, this.elevationAt(lx, lz) + yLift, lz);
         bucket.pos.push(rrx, this.elevationAt(rrx, rrz) + yLift, rrz);
+        const vTile = along / 3.2;
+        bucket.uv.push(0, vTile, width / 3.2, vTile);
 
         if (i < dense.length - 1) {
           const v0 = baseVert + i * 2;
@@ -711,6 +762,7 @@ export class PsauCampusWorld {
       if (!b.pos.length) continue;
       const geo = new THREE.BufferGeometry();
       geo.setAttribute("position", new THREE.Float32BufferAttribute(b.pos, 3));
+      geo.setAttribute("uv", new THREE.Float32BufferAttribute(b.uv, 2));
       geo.setIndex(b.idx);
       geo.computeVertexNormals();
       const mesh = new THREE.Mesh(geo, roadMats[key]);
@@ -724,9 +776,16 @@ export class PsauCampusWorld {
     const wallPos = [];
     const wallNorm = [];
     const wallCol = [];
+    const wallUv = [];
+    const winPos = [];
+    const winNorm = [];
+    const winUv = [];
     const roofPos = [];
     const roofCol = [];
+    const roofUv = [];
     const roofIdx = [];
+    const WALL_TILE = 4.0; // metres per wall texture repeat
+    const ROOF_TILE = 6.0; // metres per roof texture repeat
 
     const cWall = new THREE.Color();
     const cTrim = new THREE.Color(0x1b5c39);
@@ -764,7 +823,9 @@ export class PsauCampusWorld {
 
         // Main wall quad
         const midY = topY - fasciaH;
-        const pushQuad = (ax, az, bx, bz, y0, y1, col) => {
+        const pushQuad = (ax, az, bx, bz, y0, y1, col, u0, u1) => {
+          const v0 = y0 / WALL_TILE;
+          const v1 = y1 / WALL_TILE;
           wallPos.push(
             ax, y0, az,
             bx, y0, bz,
@@ -773,14 +834,20 @@ export class PsauCampusWorld {
             bx, y1, bz,
             ax, y1, az
           );
+          wallUv.push(
+            u0, v0,  u1, v0,  u1, v1,
+            u0, v0,  u1, v1,  u0, v1
+          );
           for (let k = 0; k < 6; k++) {
             wallNorm.push(nx, 0, nz);
             wallCol.push(col.r, col.g, col.b);
           }
         };
 
-        pushQuad(x0, z0, x1, z1, baseElev, midY, cWall);
-        pushQuad(x0, z0, x1, z1, midY, topY, b.landmark ? cTrim : cWall.clone().multiplyScalar(0.9));
+        const u0 = 0;
+        const u1 = len / WALL_TILE;
+        pushQuad(x0, z0, x1, z1, baseElev, midY, cWall, u0, u1);
+        pushQuad(x0, z0, x1, z1, midY, topY, b.landmark ? cTrim : cWall.clone().multiplyScalar(0.9), u0, u1);
 
         // Procedural recessed window bands on major campus buildings
         if (b.height >= 7.2 && len >= 5.5) {
@@ -795,15 +862,25 @@ export class PsauCampusWorld {
             for (let cl = 0; cl < cols; cl++) {
               const t0 = (cl + 0.22) / cols;
               const t1 = (cl + 0.78) / cols;
-              pushQuad(
-                x0 + dx * t0 + ox,
-                z0 + dz * t0 + oz,
-                x0 + dx * t1 + ox,
-                z0 + dz * t1 + oz,
-                wy0,
-                wy1,
-                cWin
+              const wax = x0 + dx * t0 + ox;
+              const waz = z0 + dz * t0 + oz;
+              const wbx = x0 + dx * t1 + ox;
+              const wbz = z0 + dz * t1 + oz;
+              winPos.push(
+                wax, wy0, waz,
+                wbx, wy0, wbz,
+                wbx, wy1, wbz,
+                wax, wy0, waz,
+                wbx, wy1, wbz,
+                wax, wy1, waz
               );
+              winUv.push(
+                0, 0,  1, 0,  1, 1,
+                0, 0,  1, 1,  0, 1
+              );
+              for (let k = 0; k < 6; k++) {
+                winNorm.push(nx, 0, nz);
+              }
             }
           }
         }
@@ -817,6 +894,7 @@ export class PsauCampusWorld {
       for (const [x, z] of pts) {
         roofPos.push(x, topY + 0.05, z);
         roofCol.push(cRoof.r, cRoof.g, cRoof.b);
+        roofUv.push(x / ROOF_TILE, z / ROOF_TILE);
       }
       for (let t = 0; t < tris.length; t += 3) {
         // Flip winding so roof normal points +Y
@@ -845,22 +923,53 @@ export class PsauCampusWorld {
     wallGeo.setAttribute("position", new THREE.Float32BufferAttribute(wallPos, 3));
     wallGeo.setAttribute("normal", new THREE.Float32BufferAttribute(wallNorm, 3));
     wallGeo.setAttribute("color", new THREE.Float32BufferAttribute(wallCol, 3));
+    wallGeo.setAttribute("uv", new THREE.Float32BufferAttribute(wallUv, 2));
     const wallMesh = new THREE.Mesh(
       wallGeo,
-      new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.84 })
+      this.tex.material("wall_concrete", {
+        vertexColors: true,
+        roughness: 0.95,
+        normalScale: 1.0,
+        color: 0xffffff,
+      })
     );
     wallMesh.castShadow = true;
     wallMesh.receiveShadow = true;
     this.scene.add(wallMesh);
 
+    // Glossy window glass (framed panes, reflective) on the taller campus buildings.
+    if (winPos.length) {
+      const winGeo = new THREE.BufferGeometry();
+      winGeo.setAttribute("position", new THREE.Float32BufferAttribute(winPos, 3));
+      winGeo.setAttribute("normal", new THREE.Float32BufferAttribute(winNorm, 3));
+      winGeo.setAttribute("uv", new THREE.Float32BufferAttribute(winUv, 2));
+      const winMesh = new THREE.Mesh(
+        winGeo,
+        this.tex.material("window_glass", {
+          roughness: 1.0,
+          metalness: 1.0,
+          normalScale: 0.7,
+          color: 0xffffff,
+        })
+      );
+      winMesh.receiveShadow = false;
+      this.scene.add(winMesh);
+    }
+
     const roofGeo = new THREE.BufferGeometry();
     roofGeo.setAttribute("position", new THREE.Float32BufferAttribute(roofPos, 3));
     roofGeo.setAttribute("color", new THREE.Float32BufferAttribute(roofCol, 3));
+    roofGeo.setAttribute("uv", new THREE.Float32BufferAttribute(roofUv, 2));
     roofGeo.setIndex(roofIdx);
     roofGeo.computeVertexNormals();
     const roofMesh = new THREE.Mesh(
       roofGeo,
-      new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.68, side: THREE.DoubleSide })
+      this.tex.material("roof_metal", {
+        vertexColors: true,
+        roughness: 0.8,
+        normalScale: 0.9,
+        side: THREE.DoubleSide,
+      })
     );
     roofMesh.castShadow = true;
     roofMesh.receiveShadow = true;
@@ -910,9 +1019,9 @@ export class PsauCampusWorld {
     arch.position.set(gx, gy, gz);
     arch.rotation.y = 1.39;
 
-    const greenMat = new THREE.MeshStandardMaterial({ color: 0x165332, roughness: 0.6 });
-    const goldMat = new THREE.MeshStandardMaterial({ color: 0xe3aa2b, roughness: 0.4, metalness: 0.3 });
-    const creamMat = new THREE.MeshStandardMaterial({ color: 0xf3ecda, roughness: 0.78 });
+    const greenMat = this.tex.material("plaza_paint", { roughness: 0.85, normalScale: 0.9, color: 0x2c7a4c });
+    const goldMat = this.tex.material("roof_metal", { roughness: 0.55, metalness: 0.35, normalScale: 0.6, color: 0xe3aa2b });
+    const creamMat = this.tex.material("wall_white", { roughness: 0.9, normalScale: 0.8, color: 0xf3ecda });
 
     for (const side of [-6.2, 6.2]) {
       const pillar = new THREE.Mesh(new THREE.BoxGeometry(1.7, 7.2, 1.7), greenMat);
@@ -948,7 +1057,7 @@ export class PsauCampusWorld {
     rotonda.add(curb);
     const lawn = new THREE.Mesh(
       new THREE.CylinderGeometry(15.2, 15.2, 0.52, 32),
-      new THREE.MeshStandardMaterial({ color: 0x3b7d41, roughness: 0.9 })
+      this.tex.material("ground_lawn", { roughness: 1.0, normalScale: 0.9, color: 0xdfe9c8 })
     );
     lawn.position.y = 0.26;
     rotonda.add(lawn);
@@ -960,10 +1069,10 @@ export class PsauCampusWorld {
   }
 
   _buildVanguardDocks() {
-    const dockBaseMat = new THREE.MeshStandardMaterial({ color: 0x26352c, roughness: 0.7 });
-    const dockGreenMat = new THREE.MeshStandardMaterial({ color: 0x1a683e, roughness: 0.45 });
-    const dockGoldMat = new THREE.MeshStandardMaterial({ color: 0xeab338, roughness: 0.35, metalness: 0.35 });
-    const wheelMat = new THREE.MeshStandardMaterial({ color: 0x1c1e1d, roughness: 0.85 });
+    const dockBaseMat = this.tex.material("roof_grey", { roughness: 0.9, normalScale: 0.8, color: 0x3a4a3f });
+    const dockGreenMat = this.tex.material("plaza_paint", { roughness: 0.7, normalScale: 0.7, color: 0x1a683e });
+    const dockGoldMat = this.tex.material("roof_metal", { roughness: 0.45, metalness: 0.4, normalScale: 0.5, color: 0xeab338 });
+    const wheelMat = this.tex.material("roof_grey", { roughness: 0.95, normalScale: 1.0, color: 0x24282a });
 
     for (const st of this.data.stations) {
       const y = this.elevationAt(st.x, st.z);
@@ -1108,8 +1217,9 @@ export class PsauCampusWorld {
     crownGeo.scale(1.22, 0.84, 1.22);
     crownGeo.translate(0, 5.2, 0);
 
-    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x56412f, roughness: 0.95 });
-    const crownMat = new THREE.MeshStandardMaterial({ color: 0x2f6832, roughness: 0.86 });
+    const trunkMat = this.tex.material("bark", { roughness: 1.0, normalScale: 1.2, color: 0xb9a58e });
+    // Crown uses foliage texture; per-instance tint (setColorAt) multiplies it.
+    const crownMat = this.tex.material("foliage", { roughness: 0.95, normalScale: 0.8, color: 0xffffff });
 
     const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, mangoSpots.length);
     const crowns = new THREE.InstancedMesh(crownGeo, crownMat, mangoSpots.length);
@@ -1127,7 +1237,7 @@ export class PsauCampusWorld {
       dummy.updateMatrix();
       trunks.setMatrixAt(idx, dummy.matrix);
       crowns.setMatrixAt(idx, dummy.matrix);
-      tint.setHSL(0.31 + (rand() - 0.5) * 0.05, 0.44, 0.26 + rand() * 0.1);
+      tint.setHSL(0.29 + (rand() - 0.5) * 0.06, 0.42, 0.50 + rand() * 0.16);
       crowns.setColorAt(idx, tint);
     });
     if (crowns.instanceColor) crowns.instanceColor.needsUpdate = true;
@@ -1141,12 +1251,12 @@ export class PsauCampusWorld {
       pCrownGeo.translate(0, 7.8, 0);
       const pTrunks = new THREE.InstancedMesh(
         pTrunkGeo,
-        new THREE.MeshStandardMaterial({ color: 0x8a8375, roughness: 0.9 }),
+        this.tex.material("bark", { roughness: 1.0, normalScale: 1.1, color: 0xc9c0ae }),
         palmSpots.length
       );
       const pCrowns = new THREE.InstancedMesh(
         pCrownGeo,
-        new THREE.MeshStandardMaterial({ color: 0x3b7a38, roughness: 0.82 }),
+        this.tex.material("foliage", { roughness: 0.95, normalScale: 0.8, color: 0xa8c890 }),
         palmSpots.length
       );
       pTrunks.castShadow = true;
@@ -1171,12 +1281,12 @@ export class PsauCampusWorld {
       leafGeo.translate(0, 8.6, 0);
       const culms = new THREE.InstancedMesh(
         culmGeo,
-        new THREE.MeshStandardMaterial({ color: 0x7ea346, roughness: 0.65 }),
+        this.tex.material("plaza_paint", { roughness: 0.9, normalScale: 0.7, color: 0xb8d08a }),
         bambooSpots.length
       );
       const bLeaves = new THREE.InstancedMesh(
         leafGeo,
-        new THREE.MeshStandardMaterial({ color: 0x4b893b, roughness: 0.82 }),
+        this.tex.material("foliage", { roughness: 0.95, normalScale: 0.8, color: 0x9fc27e }),
         bambooSpots.length
       );
       bambooSpots.forEach(([x, z, sc], idx) => {
@@ -1191,7 +1301,7 @@ export class PsauCampusWorld {
     }
 
     // 4. Campus Solar Streetlamps along Mango Avenue & Rotonda
-    const poleMat = new THREE.MeshStandardMaterial({ color: 0x2a3830, roughness: 0.6 });
+    const poleMat = this.tex.material("roof_grey", { roughness: 0.8, metalness: 0.4, color: 0x46514a });
     const lampCoords = [
       [-325, -48], [-275, -35], [-225, -24], [-175, -10], [-125, 8],
       [-75, 22], [-25, 42], [25, 62], [85, 86], [155, 118],
@@ -1229,7 +1339,7 @@ export class PsauCampusWorld {
       const g = new THREE.Group();
       const torso = new THREE.Mesh(
         new THREE.BoxGeometry(0.42, 0.62, 0.24),
-        new THREE.MeshStandardMaterial({ color: shirtColors[i % shirtColors.length], roughness: 0.8 })
+        this.tex.material("plaza_paint", { roughness: 0.92, normalScale: 0.5, color: shirtColors[i % shirtColors.length] })
       );
       torso.position.y = 1.12;
       torso.castShadow = true;
