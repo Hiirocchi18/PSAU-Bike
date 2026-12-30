@@ -1,0 +1,21 @@
+{
+  "name": "psau-bike",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Fly over Pampanga State Agricultural University (Magalang, Pampanga), drop onto a Vanguard bike, ride across 500 hectares at the foothills of Mt. Arayat, and step into Genie 4 Live Interactive Worlds.",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0 --port 5173",
+    "build": "vite build",
+    "preview": "vite preview --host 0.0.0.0 --port 4173",
+    "server": "node server/genieServer.mjs"
+  },
+  "dependencies": {
+    "@google/genai": "^3.7.0",
+    "earcut": "^3.0.1",
+    "three": "^0.175.0"
+  },
+  "devDependencies": {
+    "vite": "^6.2.0"
+  }
+}

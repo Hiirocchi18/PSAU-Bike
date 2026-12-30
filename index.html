@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <title>Ride a bike through PSAU — Pampanga State Agricultural University</title>
+  <meta name="description" content="Fly over Pampanga State Agricultural University in Magalang, Pampanga, drop onto a Vanguard bicycle, ride Mango Avenue and the foothills of Mt. Arayat, and launch Genie 4 Live Interactive Worlds." />
+  <meta name="theme-color" content="#183f29" />
+  <meta name="color-scheme" content="dark" />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="Ride a bike through PSAU — Magalang, Pampanga" />
+  <meta property="og:description" content="Fly over the 500-hectare Pampanga State Agricultural University campus at the western slope of Mt. Arayat, land on a bike, and ride anywhere in your browser." />
+  <meta property="og:image" content="/psau-share-cover.jpg" />
+  <meta property="og:image:width" content="1280" />
+  <meta property="og:image:height" content="720" />
+  <meta property="og:image:alt" content="Over the emerald-and-gold handlebars of a PSAU Vanguard bike on Mango Avenue toward Mount Arayat" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&family=Fraunces:opsz,wght@9..144,600;9..144,700&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/src/index.css" />
+</head>
+<body>
+  <h1 class="sr-only">Ride a bike through Pampanga State Agricultural University, Magalang, Pampanga</h1>
+
+  <canvas id="view" tabindex="0" aria-label="3D interactive campus cycling canvas of Pampanga State Agricultural University"></canvas>
+
+  <!-- Progressive Campus Street-Drawing Cover (inspired by bikenyc src/cover) -->
+  <div id="cover" role="status" aria-live="polite">
+    <div class="cover-near">
+      <canvas id="cover-canvas"></canvas>
+    </div>
+    <div class="cover-brand">
+      <span class="cover-kicker">Magalang, Pampanga · Foothills of Mt. Arayat</span>
+      <strong class="cover-title">PSAU Bike</strong>
+      <span id="cover-status" class="cover-pill">Drawing Mango Avenue &amp; 830 campus footprints…</span>
+    </div>
+  </div>
+
+  <!-- Main In-World & Overlook HUD -->
+  <div id="ui" class="under">
+    <!-- Aerial Overlook Top Bar (visible when state === 'above') -->
+    <header id="overlook-bar" class="overlook-bar">
+      <div class="brand-lockup">
+        <span class="crest-mark" aria-hidden="true">PSAU</span>
+        <div>
+          <strong class="brand-name">Pampanga State Agricultural University</strong>
+          <span class="brand-sub">15°13′08″N 120°41′43″E · 500-Hectare Main Campus · Est. 1885</span>
+        </div>
+      </div>
+      <div class="overlook-actions">
+        <button id="btn-quick-drop" type="button" class="btn-gold">Land on Mango Ave</button>
+        <button id="btn-overlook-genie" type="button" class="btn-forest">Genie 4 Live World</button>
+      </div>
+    </header>
+
+    <!-- Aerial Overlook Dock Picker Drawer (visible when state === 'above') -->
+    <aside id="dock-picker" class="dock-picker" aria-label="PSAU Vanguard Bike-Share Docks">
+      <div class="dock-picker-head">
+        <span>14 Vanguard Bike Docks</span>
+        <small>Click a dock on the map or below to drop in · Drag to pan · Scroll to zoom</small>
+      </div>
+      <div id="dock-chips" class="dock-chips"></div>
+    </aside>
+
+    <!-- Riding Top-Left Minimap & Street/Zone Card (bikenyc .here.soft) -->
+    <div id="hud-here" class="here soft" hidden>
+      <button id="btn-minimap" type="button" class="minimap-btn" title="Open Aerial Campus Map (M)" aria-label="Open Aerial Campus Map">
+        <canvas id="minimap-canvas" width="136" height="136"></canvas>
+        <span class="minimap-tag">MAP · M</span>
+      </button>
+      <div class="here-copy">
+        <strong id="hud-street">Mango Avenue</strong>
+        <span id="hud-zone">Academic Core · 6M9V+RJ2</span>
+        <small id="hud-surface" class="surface-tag">Concrete · Elev 39 m</small>
+      </div>
+    </div>
+
+    <!-- Discovery / Landmark Toast Card (bikenyc .card.soft) -->
+    <div id="hud-toast" class="toast-card soft" role="status" aria-live="polite" hidden>
+      <strong id="toast-title"></strong>
+      <span id="toast-line"></span>
+    </div>
+
+    <!-- Contextual Dock / Action Prompt -->
+    <div id="hud-prompt" class="prompt-card soft" hidden>
+      <span id="prompt-text">Press <kbd>E</kbd> to dock / switch station</span>
+    </div>
+
+    <!-- Top-Right Corner Controls -->
+    <div id="hud-corner" class="corner soft" hidden>
+      <button id="btn-genie-open" type="button" class="corner-btn genie-trigger" title="Open Genie 4 Live Interactive World (G)">
+        Genie 4 World <kbd>G</kbd>
+      </button>
+      <button id="btn-view-toggle" type="button" class="corner-btn" title="Change Camera View (V)">
+        Handlebars <kbd>V</kbd>
+      </button>
+      <button id="btn-bell" type="button" class="corner-btn" title="Ring Brass Bell (B)" aria-label="Ring Brass Bell">
+        Bell <kbd>B</kbd>
+      </button>
+      <button id="btn-pause" type="button" class="corner-btn" title="Pause &amp; Settings (Esc)">
+        Menu <kbd>Esc</kbd>
+      </button>
+    </div>
+
+    <!-- Bottom-Left Control Hints Bar -->
+    <div id="hud-hints" class="hints-bar soft" hidden>
+      <span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> Ride</span>
+      <span><kbd>Shift</kbd> Stand</span>
+      <span><kbd>Space</kbd> Hop</span>
+      <span><kbd>C</kbd> Skid</span>
+      <span><kbd>X</kbd> Wheelie</span>
+      <span><kbd>B</kbd> Bell</span>
+      <span><kbd>M</kbd> Map</span>
+      <span><kbd>P</kbd> Photo</span>
+    </div>
+
+    <!-- Bottom-Right Digital Speedometer & Cadence (bikenyc .pace.soft) -->
+    <div id="hud-pace" class="pace soft" hidden>
+      <div class="pace-main">
+        <b id="hud-speed">0</b>
+        <span>km/h</span>
+      </div>
+      <div class="pace-meta">
+        <span id="hud-odo">0.00 km</span>
+        <span id="hud-clock">07:30 AM</span>
+      </div>
+    </div>
+
+    <!-- Mobile Touch Controls -->
+    <div id="touch-controls" class="touch-controls" hidden>
+      <div class="touch-left">
+        <button id="touch-left-btn" type="button" class="touch-pad-btn" aria-label="Steer Left">◀</button>
+        <button id="touch-right-btn" type="button" class="touch-pad-btn" aria-label="Steer Right">▶</button>
+      </div>
+      <div class="touch-right">
+        <button id="touch-hop-btn" type="button" class="touch-pad-btn small">HOP</button>
+        <button id="touch-brake-btn" type="button" class="touch-pad-btn brake">BRAKE</button>
+        <button id="touch-go-btn" type="button" class="touch-pad-btn pedal">PEDAL</button>
+      </div>
+    </div>
+
+    <!-- Photo Mode Overlay (Key P) -->
+    <div id="photo-overlay" class="photo-overlay" hidden>
+      <div class="photo-frame-guides"></div>
+      <div class="photo-bar soft">
+        <div>
+          <strong id="photo-caption">Mango Avenue, Pampanga State Agricultural University</strong>
+          <small>Drag to orbit camera · Scroll to zoom lens · Enter to save PNG</small>
+        </div>
+        <div class="photo-btns">
+          <button id="btn-photo-save" type="button" class="btn-gold">Save Photo (Enter)</button>
+          <button id="btn-photo-close" type="button" class="corner-btn">Back (Esc)</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Pause / Finds / Settings / Controls / Credits Modal (bikenyc .pause) -->
+    <div id="pause-modal" class="pause-modal" role="dialog" aria-modal="true" aria-label="PSAU Bike Menu" hidden>
+      <div class="pause-sheet">
+        <nav class="pause-nav" aria-label="Pause sections">
+          <div class="pause-nav-header">
+            <strong>PSAU Bike</strong>
+            <small>Sinukuan Vanguards Edition</small>
+          </div>
+          <button type="button" data-tab="ride" id="nav-resume" class="nav-item primary">Ride on (Esc)</button>
+          <button type="button" data-tab="map" id="nav-city-map" class="nav-item">Campus Aerial Map (M)</button>
+          <button type="button" data-tab="photo" id="nav-photo" class="nav-item">Photo Mode (P)</button>
+          <button type="button" data-tab="genie" id="nav-genie" class="nav-item">Genie 4 Live World (G)</button>
+          <button type="button" data-tab="finds" class="nav-item">Campus Finds <small id="nav-finds-count">0 / 8</small></button>
+          <button type="button" data-tab="settings" class="nav-item active">Settings &amp; Sky</button>
+          <button type="button" data-tab="controls" class="nav-item">Controls</button>
+          <button type="button" data-tab="credits" class="nav-item">GIS &amp; Credits</button>
+          <footer class="pause-footer">© OpenStreetMap · Google Maps Plus Code Refs</footer>
+        </nav>
+
+        <section id="pause-content" class="pause-leaf">
+          <!-- Populated dynamically by UI controller -->
+        </section>
+      </div>
+    </div>
+
+    <!-- Genie 4 (models/genie-4) Interactive Live World Modal -->
+    <div id="genie-modal" class="genie-modal" role="dialog" aria-modal="true" aria-label="Genie 4 Interactive Live World" hidden>
+      <div class="genie-sheet">
+        <header class="genie-head">
+          <div>
+            <span class="genie-tag">models/genie-4 · Live Interactions API (v1beta)</span>
+            <h2 id="genie-landmark-title">Genie 4 Interactive Campus World</h2>
+          </div>
+          <div class="genie-head-right">
+            <span id="genie-timer" class="genie-timer" hidden>02:00</span>
+            <button id="btn-genie-close" type="button" class="corner-btn">Close &amp; Stop Billing</button>
+          </div>
+        </header>
+
+        <div class="genie-body">
+          <div class="genie-stage">
+            <video id="genie-video" autoplay playsinline></video>
+            <canvas id="genie-ws-canvas" width="1280" height="720" hidden></canvas>
+            <img id="genie-ref-preview" alt="Captured 16:9 PSAU 3D viewport reference frame" />
+            <div id="genie-stage-overlay" class="genie-stage-overlay">
+              <p id="genie-status-msg">Ready to step from the 3D PSAU campus bicycle view into a real-time 24 fps 720p + 48 kHz stereo Genie 4 interactive world.</p>
+            </div>
+          </div>
+
+          <div class="genie-controls-panel">
+            <label for="genie-prompt-input">Initial <code>world_setup</code> Prompt (tailored to your current PSAU location)</label>
+            <textarea id="genie-prompt-input" rows="4"></textarea>
+
+            <div class="genie-options-row">
+              <label class="genie-check">
+                <input type="checkbox" id="genie-use-ref" checked />
+                Include live 16:9 PSAU 3D viewport as <code>reference_image</code> (&lt; 42 KB JPEG)
+              </label>
+              <select id="genie-transport-select" aria-label="Genie 4 Transport">
+                <option value="webrtc" selected>WebRTC (Recommended low-latency video + audio)</option>
+                <option value="websocket">WebSocket (Canvas + PCM fallback)</option>
+              </select>
+            </div>
+
+            <div class="genie-action-row">
+              <button id="btn-genie-start" type="button" class="btn-gold">Start Live World (models/genie-4)</button>
+              <button id="btn-genie-stop" type="button" class="corner-btn danger" disabled>Complete &amp; End Stream</button>
+            </div>
+
+            <div class="genie-steer-box">
+              <label for="genie-steer-input">Mid-Session World Steering (<code>session.send(text)</code>) &amp; Controls (WASD / Arrows)</label>
+              <div class="genie-steer-row">
+                <input id="genie-steer-input" type="text" placeholder="e.g., Golden sunset breaks over Mount Arayat and warm campus lanterns turn on…" disabled />
+                <button id="btn-genie-steer" type="button" class="btn-forest" disabled>Steer</button>
+              </div>
+              <div class="genie-presets">
+                <button type="button" class="preset-chip" data-steer="Golden hour sunlight illuminates Mount Arayat and mango leaves glow amber.">Mt. Arayat Golden Hour</button>
+                <button type="button" class="preset-chip" data-steer="A refreshing tropical afternoon rain shower begins pattering on mango leaves and wet concrete.">Tropical Rain Shower</button>
+                <button type="button" class="preset-chip" data-steer="Students in green and gold PSAU uniforms cycle past waving warmly along the walkway.">Vanguard Cyclists Pass</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>
